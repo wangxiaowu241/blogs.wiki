@@ -2,7 +2,7 @@
 
 ## 介绍
 
-netty是一款基于NIO的高性能网络框架，它对JDK中的NIO做了封装和优化，提供了更好的性能的同时，降低了使用的难度。netty支持NIO中的select、poll、epoll（仅Linux）等。关于这三者及BIO、NIO、AIO的介绍请看https://segmentfault.com/a/1190000003063859。
+netty是一款基于NIO的高性能网络框架，它对JDK中的NIO做了封装和优化，提供了更好的性能的同时，降低了使用的难度。netty支持NIO中的select、poll、epoll（仅Linux）等。关于这三者及BIO、NIO、AIO的介绍请看https://segmentfault.com/a/1190000003063859
 
 同时，netty还支持HTTP、HTTPS、websocket协议，并提供了开箱即用的一些基类。
 
@@ -119,7 +119,7 @@ public class TimeClient {
 
    服务端一般可使用一个或两个NioEventLoopGroup（推荐）来处理channel（等同于JDK中的socket）的连接及IO操作。NioEventLoopGroup是NIO的EventLoopGroup具体实现，而EventLoopGroup也继承了ScheduledExecutorService，即NioEventLoopGroup本身是一个线程池，那么NioEventLoopGroup也提供了一些构造方法去构造NioEventLoopGroup。一般boss的NioEventLoopGroup的线程大小为1，worker的NioEventLoopGroup为2*cpu。boss的NioEventLoopGroup负责处理 客户端的连接请求，worker的NioEventLoopGroup负责处理具体的IO操作等。
 
-   NioEventLoop是具体处理channel连接及IO操作的类，一个channel在其生命周期只和一个NioEventLoop绑定，一个NioEventLoop可以同时处理多个channel。NioEventLoop使用select（）不断轮询其管理的channel，直至接收到客户端的数据。
+   EventLoop 定义了 Netty 的核心抽象，用于处理连接的生命周期中所发生的事件。NioEventLoop是具体处理channel连接及IO操作的类，一个channel在其生命周期只和一个NioEventLoop绑定，一个NioEventLoop可以同时处理多个channel。NioEventLoop使用select（）不断轮询其管理的channel，直至接收到客户端的数据。
 
 3. NioServerSocketChannel、NioSocketChannel
 
@@ -129,11 +129,21 @@ public class TimeClient {
 
 4. ChannelHandler、ChannelInboundHandler、ChannelOutboundHandler
 
+   ChannelHandler接口为处理入站和出站数据的应用程序逻辑的容器。ChannelInboundHandler、ChannelOutboundHandler是ChannelHandler的子接口，分别是进站时处理类的接口和出站时处理类的接口。即ChannelInboundHandler提供了服务端接收数据时处理的接口，提供了一些方法，如channelRegisteredchannelUnregistered，channelActive，channelInactive，channelRead方法等，ChannelOutboundHandler提供了服务端返回数据时做一些处理的接口。
+
 5. ChannelInboundHandlerAdapter、ChannelOutboundHandlerAdapter
+
+   ChannelInboundHandlerAdapter和ChannelOutboundHandlerAdapter分别是ChannelInboundHandler和ChannelOutboundHandler的基础实现类，我们自定义的handler最好继承这两个，尽可能只重写自己需要的方法。
 
 6. ChannelPipeline
 
+   ChannelPipeline控制着ChannelHandler的流转，所有的ChannelHandler都在ChannelPipeline上流转。
+
 7. ChannelHandlerContext
+
+   ChannelHandlerContext是ChannelPipeline与ChannelHandler之间的上下文。
+
+   ![屏幕快照 2018-09-20 下午5.43.38](/Users/wangwangxiaoteng/Desktop/屏幕快照 2018-09-20 下午5.43.38.png)
 
 8. ByteBuf
 
