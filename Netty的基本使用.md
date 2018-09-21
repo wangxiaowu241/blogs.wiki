@@ -67,7 +67,7 @@ public class DiscardServer {
 
 ## 官网客户端最佳实践
 
-```
+```java
 public class TimeClient {
     public static void main(String[] args) throws Exception {
         String host = args[0];
@@ -129,7 +129,8 @@ public class TimeClient {
 
 4. ChannelHandler、ChannelInboundHandler、ChannelOutboundHandler
 
-   ChannelHandler接口为处理入站和出站数据的应用程序逻辑的容器。ChannelInboundHandler、ChannelOutboundHandler是ChannelHandler的子接口，分别是进站时处理类的接口和出站时处理类的接口。即ChannelInboundHandler提供了服务端接收数据时处理的接口，提供了一些方法，如channelRegisteredchannelUnregistered，channelActive，channelInactive，channelRead方法等，ChannelOutboundHandler提供了服务端返回数据时做一些处理的接口。
+   - ChannelHandler接口为处理入站和出站数据的应用程序逻辑的容器。
+   - ChannelInboundHandler、ChannelOutboundHandler是ChannelHandler的子接口，分别是进站时处理类的接口和出站时处理类的接口。即ChannelInboundHandler提供了服务端接收数据时处理的接口，提供了一些方法，如channelRegisteredchannelUnregistered，channelActive，channelInactive，channelRead方法等，ChannelOutboundHandler提供了服务端返回数据时做一些处理的接口。
 
 5. ChannelInboundHandlerAdapter、ChannelOutboundHandlerAdapter
 
@@ -143,6 +144,7 @@ public class TimeClient {
 
    ChannelHandlerContext是ChannelPipeline与ChannelHandler之间的上下文。
 
+
 8. ByteBuf
 
    ByteBuf是netty提供的操作字节码的类，比JDK中的ByteBuffer提供了更为方便的操作字节码的方法。ByteBuf中同时保存了readIndex和writeIndex，读写互不干扰。
@@ -150,3 +152,81 @@ public class TimeClient {
 9. ChannelFuture
 
    ChannelFuture是netty中异步IO操作的结果，在netty中所有的IO操作都是异步的，在使用ChannelFuture时需先判断操作已结束且成功。即isDone&&isSuccess。
+
+10. SocketChannel、ServerSocketChannel
+
+    SocketChannel等同于JDK中的socket，ServerSocketChannel等同于JDK中的ServerSocket。
+
+## 服务端启动解析
+
+官网的netty服务端demo中，（3）、（4）、（5）、（6）均为服务端的一些配置。
+
+ ChannelFuture f = b.bind(port).sync(); // (7) 这里才是真正的启动过程。
+
+点进去查看源码。
+
+```java
+public ChannelFuture bind(int inetPort) {
+    return bind(new InetSocketAddress(inetPort));
+}
+```
+
+创建了一个InetSocketAddress新对象，并调用了bind()方法。
+
+```java
+public ChannelFuture bind(SocketAddress localAddress) {
+    //校验，EventLoopGroup和ChannelFactory不能为空。
+    validate();
+    if (localAddress == null) {
+        throw new NullPointerException("localAddress");
+    }
+    return doBind(localAddress);
+}
+```
+
+首先就是validate方法，校验EventLoopGroup和ChannelFactory不能为空。EventLoopGroup是我们在（2）就已经绑定了的，ChannelFactory先不用管。先继续看大致流程。
+
+然后调用了doBind()方法。
+
+```java
+private ChannelFuture doBind(final SocketAddress localAddress) {
+    final ChannelFuture regFuture = initAndRegister();
+    //.......省略些判断等细枝末节
+    final Channel channel = regFuture.channel();
+    //.......省略些判断等细枝末节
+  	doBind0(regFuture, channel, localAddress, promise);
+}
+```
+
+从源码中可以看出，doBind（）方法主要做了两件事情，第一件就是initAndRegister，从方法名可猜测是初始化以及注册，另一件是绑定了什么。
+
+先看下initAndRegister方法。
+
+```java
+final ChannelFuture initAndRegister() {
+    //...创建了一个新的channel
+    Channel channel = channelFactory.newChannel();
+    //...初始化channel
+    init(channel);
+    //...
+    ChannelFuture regFuture = config().group().register(channel);
+}
+```
+
+initAndRegister方法主要做了三件事，一是创建了新的channel，二是初始化channel，三是注册了channel。每个方法我们都进去细看一下。
+
+注意，这个channelFactory在之前就已new出来了，实现类为ReflectiveChannelFactory，我们看下这个实现类的newChannel方法。
+
+```java
+public T newChannel() {
+    try {
+        //这个class就是之前指定的channel类型，NioServerSocketChannel
+        return clazz.getConstructor().newInstance();
+    } catch (Throwable t) {
+        throw new ChannelException("Unable to create Channel from class " + clazz, t);
+    }
+}
+```
+
+这个方法其实就是调用了默认构造函数，new了一个新对象。
+
