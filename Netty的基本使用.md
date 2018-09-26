@@ -1,5 +1,3 @@
-# 	Netty的基本使用
-
 ## 介绍
 
 netty是一款基于NIO的高性能网络框架，它对JDK中的NIO做了封装和优化，提供了更好的性能的同时，降低了使用的难度。netty支持NIO中的select、poll、epoll（仅Linux）等。关于这三者及BIO、NIO、AIO的介绍请看https://segmentfault.com/a/1190000003063859
@@ -159,6 +157,8 @@ public class TimeClient {
 
 ## 服务端启动解析
 
+源码分析参考自美团大神的文章https://www.jianshu.com/p/c5068caab217
+
 官网的netty服务端demo中，（3）、（4）、（5）、（6）均为服务端的一些配置。
 
  ChannelFuture f = b.bind(port).sync(); // (7) 这里才是真正的启动过程。
@@ -215,7 +215,7 @@ final ChannelFuture initAndRegister() {
 
 initAndRegister方法主要做了三件事，一是创建了新的channel，二是初始化channel，三是注册了channel。每个方法我们都进去细看一下。
 
-注意，这个channelFactory在之前就已new出来了，实现类为ReflectiveChannelFactory，我们看下这个实现类的newChannel方法。
+注意，通过debug可以发现，这个channelFactory在之前就已new出来了，实现类为ReflectiveChannelFactory，我们看下这个实现类的newChannel方法。
 
 ```java
 public T newChannel() {
@@ -230,3 +230,240 @@ public T newChannel() {
 
 这个方法其实就是调用了默认构造函数，new了一个新对象。
 
+这里看一下NioServerSocketChannel的默认构造函数。
+
+```java
+public NioServerSocketChannel() {
+    this(newSocket(DEFAULT_SELECTOR_PROVIDER));
+}
+```
+
+```java
+public NioServerSocketChannel(ServerSocketChannel channel) {
+    super(null, channel, SelectionKey.OP_ACCEPT);
+    config = new NioServerSocketChannelConfig(this, javaChannel().socket());
+}
+```
+
+再看一下这里调用的super父类方法。
+
+```java
+protected AbstractNioChannel(Channel parent, SelectableChannel ch, int readInterestOp) {
+    super(parent);
+    this.ch = ch;
+    this.readInterestOp = readInterestOp;
+   //...
+   ch.configureBlocking(false);//设置为非阻塞IO，典型的NIO
+}
+```
+
+这里的 `readInterestOp` 即前面层层传入的 `SelectionKey.OP_ACCEPT`，接下来重点分析 `super(parent);`(这里的parent其实是null，由前面写死传入)。
+
+再看一下 这里的super()方法。
+
+```java
+protected AbstractChannel(Channel parent) {
+    this.parent = parent;
+    id = newId();
+    unsafe = newUnsafe();
+    pipeline = newChannelPipeline();
+}
+```
+
+这里new了三个对象，分别是ChannelId，Unsafe，DefaultChannelPipeline。这里只是new了三个对象，先不着急他们是做什么的，继续追代码。
+
+再看一下init（）方法。
+
+```java
+void init(Channel channel) throws Exception {
+    final Map<ChannelOption<?>, Object> options = options0();
+    synchronized (options) {
+        setChannelOptions(channel, options, logger);
+    }
+
+    final Map<AttributeKey<?>, Object> attrs = attrs0();
+    synchronized (attrs) {
+        for (Entry<AttributeKey<?>, Object> e: attrs.entrySet()) {
+            @SuppressWarnings("unchecked")
+            AttributeKey<Object> key = (AttributeKey<Object>) e.getKey();
+            channel.attr(key).set(e.getValue());
+        }
+    }
+
+    ChannelPipeline p = channel.pipeline();
+
+    final EventLoopGroup currentChildGroup = childGroup;
+    final ChannelHandler currentChildHandler = childHandler;
+    final Entry<ChannelOption<?>, Object>[] currentChildOptions;
+    final Entry<AttributeKey<?>, Object>[] currentChildAttrs;
+    synchronized (childOptions) {
+        currentChildOptions = childOptions.entrySet().toArray(newOptionArray(0));
+    }
+    synchronized (childAttrs) {
+        currentChildAttrs = childAttrs.entrySet().toArray(newAttrArray(0));
+    }
+
+    p.addLast(new ChannelInitializer<Channel>() {
+        @Override
+        public void initChannel(final Channel ch) throws Exception {
+            final ChannelPipeline pipeline = ch.pipeline();
+            ChannelHandler handler = config.handler();
+            if (handler != null) {
+                pipeline.addLast(handler);
+            }
+
+            ch.eventLoop().execute(new Runnable() {
+                @Override
+                public void run() {
+                    pipeline.addLast(new ServerBootstrapAcceptor(
+                            ch, currentChildGroup, currentChildHandler, currentChildOptions, currentChildAttrs));
+                }
+            });
+        }
+    });
+}
+```
+
+这个方法太长了，分成几个部分理解。
+
+这一部分主要是先分别通过options0方法和attrs方法获取到options和attrs，再设置到ChannelConfig或Channel中。
+
+```java
+    final Map<ChannelOption<?>, Object> options = options0();
+    synchronized (options) {
+        setChannelOptions(channel, options, logger);
+    }
+
+    final Map<AttributeKey<?>, Object> attrs = attrs0();
+    synchronized (attrs) {
+        for (Entry<AttributeKey<?>, Object> e: attrs.entrySet()) {
+            @SuppressWarnings("unchecked")
+            AttributeKey<Object> key = (AttributeKey<Object>) e.getKey();
+            channel.attr(key).set(e.getValue());
+        }
+    }
+```
+
+再看这一部分。
+
+```java
+ChannelPipeline p = channel.pipeline();
+
+final EventLoopGroup currentChildGroup = childGroup;
+final ChannelHandler currentChildHandler = childHandler;
+final Entry<ChannelOption<?>, Object>[] currentChildOptions;
+final Entry<AttributeKey<?>, Object>[] currentChildAttrs;
+synchronized (childOptions) {
+    currentChildOptions = childOptions.entrySet().toArray(newOptionArray(0));
+}
+synchronized (childAttrs) {
+    currentChildAttrs = childAttrs.entrySet().toArray(newAttrArray(0));
+}
+
+p.addLast(new ChannelInitializer<Channel>() {
+    @Override
+    public void initChannel(final Channel ch) throws Exception {
+        final ChannelPipeline pipeline = ch.pipeline();
+        ChannelHandler handler = config.handler();
+        if (handler != null) {
+            pipeline.addLast(handler);
+        }
+
+        ch.eventLoop().execute(new Runnable() {
+            @Override
+            public void run() {
+                pipeline.addLast(new ServerBootstrapAcceptor(
+                        ch, currentChildGroup, currentChildHandler, currentChildOptions, currentChildAttrs));
+            }
+        });
+    }
+});
+```
+
+可以看到，这里构造的currentChildGroup、currentChildHandler、currentChildOptions、currentChildAttrs都是用来构造ServerBootstrapAcceptor的，这个ServerBootstrapAcceptor从名字上就可以看出来，这是一个接入器，专门接受新请求，把新的请求扔给某个事件循环器，我们先不做过多分析。
+
+register方法分析。
+
+```java
+ChannelFuture regFuture = config().group().register(channel);
+```
+
+点击register方法
+
+SingleThreadEventLoop
+
+```java
+public ChannelFuture register(Channel channel) {
+    return register(new DefaultChannelPromise(channel, this));
+}
+```
+
+构造了一个DefaultChannelPromise对象再调用register方法。
+
+```java
+public ChannelFuture register(final ChannelPromise promise) {
+    ObjectUtil.checkNotNull(promise, "promise");
+    promise.channel().unsafe().register(this, promise);
+    return promise;
+}
+```
+
+从上面的方法可以看到，unsafe()方法的返回值再次调用了register方法，点击查看详情。
+
+AbstractUnsafe
+
+```java
+public final void register(EventLoop eventLoop, final ChannelPromise promise) {
+    //....
+    if (eventLoop.inEventLoop()) {
+        register0(promise);
+    } else {
+        try {
+            eventLoop.execute(new Runnable() {
+                @Override
+                public void run() {
+                    register0(promise);
+                }
+            });
+        } catch (Throwable t) {
+            logger.warn(
+                    "Force-closing a channel whose registration task was not accepted by an event loop: {}",
+                    AbstractChannel.this, t);
+            closeForcibly();
+            closeFuture.setClosed();
+            safeSetFailure(promise, t);
+        }
+    }
+}
+```
+
+不同的逻辑都调用了register0方法
+
+```java
+private void register0(ChannelPromise promise) {
+    try {
+     	//.....
+        boolean firstRegistration = neverRegistered;
+        doRegister();
+        neverRegistered = false;
+        registered = true;
+        pipeline.invokeHandlerAddedIfNeeded();
+
+        safeSetSuccess(promise);
+        pipeline.fireChannelRegistered();
+       
+        if (isActive()) {
+            if (firstRegistration) {
+                pipeline.fireChannelActive();
+            } else if (config().isAutoRead()) {
+                beginRead();
+            }
+        }
+    } catch (Throwable t) {
+        // Close the channel directly to avoid FD leak.
+        closeForcibly();
+        closeFuture.setClosed();
+        safeSetFailure(promise, t);
+    }
+}
+```
