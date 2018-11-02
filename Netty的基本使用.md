@@ -447,13 +447,16 @@ private void register0(ChannelPromise promise) {
         doRegister();
         neverRegistered = false;
         registered = true;
+        //handle added
         pipeline.invokeHandlerAddedIfNeeded();
 
         safeSetSuccess(promise);
+        //handle registered
         pipeline.fireChannelRegistered();
        
         if (isActive()) {
             if (firstRegistration) {
+                
                 pipeline.fireChannelActive();
             } else if (config().isAutoRead()) {
                 beginRead();
@@ -467,3 +470,19 @@ private void register0(ChannelPromise promise) {
     }
 }
 ```
+
+总结：
+
+netty启动一个服务经过的所有过程：
+
+1.设置启动参数，如负责接收请求的boss线程组，负责处理请求的worker线程组，设置channel类型，绑定端口等。
+
+2.创建server对应的channel，创建各大组件，包括ChannelConfig，ChannelId，ChannelPipeline，ChannelHandler，Unsafe等。
+
+3.初始化server对应的channel，设置attr及options等，给server的channel添加接入器，触发register事件，调用handler（）方法中绑定的channelhandler的channelAdd、channelRegister等方法。
+
+4.调用到jdk底层做端口绑定，并触发active事件，active触发的时候，真正做服务端口绑定
+
+
+
+参考自大神博客，原文链接贴上https://www.jianshu.com/p/c5068caab217
