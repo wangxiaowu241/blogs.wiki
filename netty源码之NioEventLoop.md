@@ -245,6 +245,59 @@ protected boolean runAllTasks() {
 }
 ```
 
+
+
+```java
+private boolean fetchFromScheduledTaskQueue() {
+    long nanoTime = AbstractScheduledEventExecutor.nanoTime();
+    //从scheduledTaskQueue中获得head节点任务
+    Runnable scheduledTask  = pollScheduledTask(nanoTime);
+    while (scheduledTask != null) {
+        //获取到头节点
+        if (!taskQueue.offer(scheduledTask)) {
+            //如果taskQueue没加成功head节点任务，将head节点任务重新放入scheduledTaskQueue
+            // No space left in the task queue add it back to the scheduledTaskQueue so we pick it up again.
+            scheduledTaskQueue().add((ScheduledFutureTask<?>) scheduledTask);
+            return false;
+        }
+        scheduledTask  = pollScheduledTask(nanoTime);
+    }
+    return true;
+}
+```
+
+```java
+protected final boolean runAllTasksFrom(Queue<Runnable> taskQueue) {
+    //从taskQueue中获取头节点
+    Runnable task = pollTaskFrom(taskQueue);
+    if (task == null) {
+        return false;
+    }
+    //遍历taskQueue执行NioTask
+    for (;;) {
+        //安全执行task任务
+        safeExecute(task);
+        //再从taskQueue中获取头部节点任务
+        task = pollTaskFrom(taskQueue);
+        if (task == null) {
+            return true;
+        }
+    }
+}
+```
+
+safeExecute方法其实就是调用了Runnable的run方法，只不过会忽略跑出的所有异常
+
+```java
+protected static void safeExecute(Runnable task) {
+    try {
+        task.run();
+    } catch (Throwable t) {
+        logger.warn("A task raised an exception. Task: {}", task, t);
+    }
+}
+```
+
 总结一下：
 
 select方法主要是轮询处理NIO中的channel，processSelectedKeys方法主要是处理SelectedKey，SelectedKey分为AbstractNioChannel和NioTask，分别由boss线程和worker线程处理。runAllTasks方法就是worker线程具体处理NioTask的方法了。
