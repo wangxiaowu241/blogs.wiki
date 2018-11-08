@@ -251,6 +251,7 @@ public NioServerSocketChannel(ServerSocketChannel channel) {
 protected AbstractNioChannel(Channel parent, SelectableChannel ch, int readInterestOp) {
     super(parent);
     this.ch = ch;
+    //readInterestOp->SelectionKey.OP_ACCEPT
     this.readInterestOp = readInterestOp;
    //...
    ch.configureBlocking(false);//设置为非阻塞IO，典型的NIO
@@ -263,10 +264,11 @@ protected AbstractNioChannel(Channel parent, SelectableChannel ch, int readInter
 
 ```java
 protected AbstractChannel(Channel parent) {
+    //AbstractChannel与ChannelId、Unsafe、ChannelPipeline绑定
     this.parent = parent;
-    id = newId();
-    unsafe = newUnsafe();
-    pipeline = newChannelPipeline();
+    id = newId();//DefaultChannelId
+    unsafe = newUnsafe();//NioMessageUnsafe
+    pipeline = newChannelPipeline();//DefaultChannelPipeline
 }
 ```
 
@@ -276,6 +278,7 @@ protected AbstractChannel(Channel parent) {
 
 ```java
 void init(Channel channel) throws Exception {
+    //这里的channel就是刚刚创建的channel->NioServerSocketChannel
     final Map<ChannelOption<?>, Object> options = options0();
     synchronized (options) {
         setChannelOptions(channel, options, logger);
@@ -289,10 +292,11 @@ void init(Channel channel) throws Exception {
             channel.attr(key).set(e.getValue());
         }
     }
-
+	//这个pipeline是NioServerSocketChannel的父类的构造方法中new出来的DefaultChannelPipeline
     ChannelPipeline p = channel.pipeline();
-
+	//这里的childGroup就是new出来的workerEventLoopGroup
     final EventLoopGroup currentChildGroup = childGroup;
+    //childHandler--->server端 new出的ChannelInitializer
     final ChannelHandler currentChildHandler = childHandler;
     final Entry<ChannelOption<?>, Object>[] currentChildOptions;
     final Entry<AttributeKey<?>, Object>[] currentChildAttrs;
@@ -364,6 +368,8 @@ p.addLast(new ChannelInitializer<Channel>() {
     @Override
     public void initChannel(final Channel ch) throws Exception {
         final ChannelPipeline pipeline = ch.pipeline();
+        //这里的config是ServerBootstrapConfig，绑定了当前的ServerBootstrap
+        //这里的config.handler，其实就是ServerBootstrap中调用.handler()方法绑定的那个handler，可能为空，不调用时就为空。
         ChannelHandler handler = config.handler();
         if (handler != null) {
             pipeline.addLast(handler);
@@ -382,9 +388,18 @@ p.addLast(new ChannelInitializer<Channel>() {
 
 可以看到，这里构造的currentChildGroup、currentChildHandler、currentChildOptions、currentChildAttrs都是用来构造ServerBootstrapAcceptor的，这个ServerBootstrapAcceptor从名字上就可以看出来，这是一个接入器，专门接受新请求，把新的请求扔给某个事件循环器，我们先不做过多分析。
 
+总结一下init方法：
+
+1. 构造出NioServerSocketChannel，channel内部绑定了channelId、channelPipeline、以及Unsafe。
+2. 将ServerBootstrap绑定的option设置到channel绑定的ChannelConfig中
+3. 将ServerBootstrap绑定的attr设置到channel的attr中
+4. 如果ServerBootstrap调用了handler方法，将绑定的handler添加到pipeline最后面
+5. 异步构造一个ServerBootstrapAcceptor，并将其添加到pipeline最后面。
+
 register方法分析。
 
 ```java
+//这里的config是ServerBootstrapConfig，绑定了当前的ServerBootstrap，调用了group方法就是获取到workerEvenetLoopGroup
 ChannelFuture regFuture = config().group().register(channel);
 ```
 
@@ -394,6 +409,8 @@ SingleThreadEventLoop
 
 ```java
 public ChannelFuture register(Channel channel) {
+    //构造了一个DefaultChannelPromise，包含了当前NioServerSocketChannel以及当前ServerBootstrap
+    //DefaultChannelPromise是ChannelFuture的一个实现类
     return register(new DefaultChannelPromise(channel, this));
 }
 ```
@@ -403,6 +420,7 @@ public ChannelFuture register(Channel channel) {
 ```java
 public ChannelFuture register(final ChannelPromise promise) {
     ObjectUtil.checkNotNull(promise, "promise");
+    //这里的unsafe具体实现类是NioMessageUnsafe
     promise.channel().unsafe().register(this, promise);
     return promise;
 }
@@ -410,15 +428,18 @@ public ChannelFuture register(final ChannelPromise promise) {
 
 从上面的方法可以看到，unsafe()方法的返回值再次调用了register方法，点击查看详情。
 
-AbstractUnsafe
+AbstractUnsafe,AbstractChannel的内部类
 
 ```java
 public final void register(EventLoop eventLoop, final ChannelPromise promise) {
     //....
+    //eventLoop.inEventLoop()就是判断是否是当前线程
     if (eventLoop.inEventLoop()) {
+        //是当前线程就直接处理
         register0(promise);
     } else {
         try {
+            //不是当前线程就开个线程再处理
             eventLoop.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -471,6 +492,74 @@ private void register0(ChannelPromise promise) {
 }
 ```
 
+
+
+```java
+@Override
+protected void doRegister() throws Exception {
+    boolean selected = false;
+    for (;;) {
+        try {
+            //javaChannel()方法返回的是NioServerSocketChannel
+            selectionKey = javaChannel().register(eventLoop().unwrappedSelector(), 0, this);
+            return;
+        } catch (CancelledKeyException e) {
+            if (!selected) {
+                // Force the Selector to select now as the "canceled" SelectionKey may still be
+                // cached and not removed because no Select.select(..) operation was called yet.
+                eventLoop().selectNow();
+                selected = true;
+            } else {
+                // We forced a select operation on the selector before but the SelectionKey is still cached
+                // for whatever reason. JDK bug ?
+                throw e;
+            }
+        }
+    }
+}
+```
+
+
+
+```java
+public final SelectionKey register(Selector sel, int ops,
+                                   Object att)
+    throws ClosedChannelException
+{
+//这里的att是AbstractNioChannel
+    synchronized (regLock) {
+        if (!isOpen())
+            throw new ClosedChannelException();
+        if ((ops & ~validOps()) != 0)
+            throw new IllegalArgumentException();
+        if (blocking)
+            throw new IllegalBlockingModeException();
+        SelectionKey k = findKey(sel);
+        if (k != null) {
+            k.interestOps(ops);
+            k.attach(att);
+        }
+        if (k == null) {
+            // New registration
+            synchronized (keyLock) {
+                if (!isOpen())
+                    throw new ClosedChannelException();
+                k = ((AbstractSelector)sel).register(this, ops, att);
+                addKey(k);
+            }
+        }
+        return k;
+    }
+}
+```
+
+register方法总结：
+
+1. 构造了一个DefaultChannelPromise类，这个类是ChannelFuture的实现类
+2. 判断当前线程是否是启动时的线程，是则直接调用register0方法，否则新开线程调用register0方法，原因赞不理解。
+3. 在某种条件下（未知，详见AbstractSelectableChannel的register方法和findKey方法），将AbstractNioChannel的实现类（这里其实是NioServerSocketChannel）绑定到SelectionKey
+4. 调用handler()方法绑定的channelhandler中的channelAdded、channelRegister等方法
+
 总结：
 
 netty启动一个服务经过的所有过程：
@@ -485,4 +574,4 @@ netty启动一个服务经过的所有过程：
 
 
 
-参考自大神博客，原文链接贴上https://www.jianshu.com/p/c5068caab217
+参考自大神博客，大神原文贴上https://www.jianshu.com/p/c5068caab217
