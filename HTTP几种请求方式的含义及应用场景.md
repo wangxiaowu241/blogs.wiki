@@ -1,6 +1,8 @@
 # HTTP几种请求方式的含义及应用场景
 
-整理自https://stackoverflow.com/questions/27030649/explain-and-example-about-get-delete-post-put-options-patch-h及https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html
+整理自https://stackoverflow.com/questions/27030649/explain-and-example-about-get-delete-post-put-options-patch-h
+
+https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html
 
 ## GET
 
