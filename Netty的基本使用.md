@@ -560,6 +560,8 @@ register方法总结：
 3. 在某种条件下（未知，详见AbstractSelectableChannel的register方法和findKey方法），将AbstractNioChannel的实现类（这里其实是NioServerSocketChannel）绑定到SelectionKey
 4. 调用handler()方法绑定的channelhandler中的channelAdded、channelRegister等方法
 
+至于doBind0方法，比较复杂，请参考另一篇文章《netty源码之NioEventLoop》。
+
 总结：
 
 netty启动一个服务经过的所有过程：

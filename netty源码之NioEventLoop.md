@@ -4,6 +4,39 @@
 
 从上图可以看到，NioEventLoop实际上是一个线程池，继承了netty中的抽象类SingleThreadEventExecutor，追本逐源，而SingleThreadEventExecutor本身又是Excutor的实现类。
 
+调用关系：ServeBootstrap.bind()->doBind()->doBind0()->SingleThreadEventExecutor.execute()
+
+```java
+public void execute(Runnable task) {
+    //判断是否是当前reactor线程
+    boolean inEventLoop = inEventLoop();//此时SingleThreadEventExecutor子类中全局变量thread为空
+    //向task队列 taskQueue中添加任务  task->Runnable，这里的taskQueue的实现类是LinkedBlockingQueue
+    addTask(task);
+    if (!inEventLoop) {
+        startThread();
+        //.....
+    }
+}
+```
+
+
+
+```java
+private void startThread() {
+    if (state == ST_NOT_STARTED) {
+        //CAS 比较只有当字段状态为ST_NOT_STARTED时，CAS获得锁，才调用doStartThread()方法
+        if (STATE_UPDATER.compareAndSet(this, ST_NOT_STARTED, ST_STARTED)) {
+            try {
+                doStartThread();
+            } catch (Throwable cause) {
+                STATE_UPDATER.set(this, ST_NOT_STARTED);
+                PlatformDependent.throwException(cause);
+            }
+        }
+    }
+}
+```
+
 SingleThreadEventExecutor的execute方法调用了自己的startThread方法，startThread又调用了doStartThread方法。
 
 ```java
@@ -12,6 +45,7 @@ private void doStartThread() {
     executor.execute(new Runnable() {
         @Override
         public void run() {
+            //将全局变量thread赋值，避免其他线程并发执行
             thread = Thread.currentThread();
             if (interrupted) {
                 thread.interrupt();
@@ -31,11 +65,13 @@ protected void run() {
     //一直在循环
     for (;;) {
         try {
+            //判断当前是否有task
             switch (selectStrategy.calculateStrategy(selectNowSupplier, hasTasks())) {
                 case SelectStrategy.CONTINUE:
                     continue;
                 case SelectStrategy.SELECT:
-                    //wakenUp=new AomicBoolean();每次select将wakenup设置为false
+                    //无task，select轮询channel
+                    //wakenUp=new AomicBoolean();wakenUp初始值为false，每次select将wakenup设置为false
                     select(wakenUp.getAndSet(false));
                     if (wakenUp.get()) {
                         selector.wakeup();
@@ -50,7 +86,6 @@ protected void run() {
             handleLoopException(t);
         }
         // Always handle shutdown even if the loop processing threw an exception.
-       
     }
 }
 ```
@@ -125,7 +160,14 @@ private void select(boolean oldWakenUp) throws IOException {
     }
 ```
 
-可以看出，select方法主要就是轮询处理channel，一旦有channel read 就跳出循环。或者当select空轮训超过一定次数及超时后，也会跳出循环。
+总结select()方法：
+
+1. 循环处理channel
+2. 判断当前时间是否超过deadline，超过则跳出循环，避免空轮训
+3. 调用selector.select()方法处理连接channel
+4. 判断当前轮询次数是否超过阈值，超过则重建selector，避免空轮训bug。重建selector时，如果发生异常，若selectionKey 为AbstractNioChannel或其子类，则关闭channel，否则调用channel的取消注册方法
+
+
 
 再看processSelectedKeys方法。
 
@@ -183,6 +225,7 @@ private void processSelectedKeysPlain(Set<SelectionKey> selectedKeys) {
 
     Iterator<SelectionKey> i = selectedKeys.iterator();
     for (;;) {
+        //遍历SelectionKey
         final SelectionKey k = i.next();
         final Object a = k.attachment();
         i.remove();
@@ -216,7 +259,79 @@ private void processSelectedKeysPlain(Set<SelectionKey> selectedKeys) {
 }
 ```
 
-粗略看来processSelectedKeysPlain方法就是比processSelectedKeysOptimized方法多了一步判空。具体处理selectedKey均在processSelectedKey方法中，有了重载，一个方法参数是NioTask，是worker线程处理具体IO操作请求的，而另外一个方法其中参数是AbstractNioChannel，是用来处理具体连接请求的。
+
+
+```java
+private void processSelectedKey(SelectionKey k, AbstractNioChannel ch) {
+    final AbstractNioChannel.NioUnsafe unsafe = ch.unsafe();
+   
+    try {
+        int readyOps = k.readyOps();
+        // We first need to call finishConnect() before try to trigger a read(...) or write(...) as otherwise
+        // the NIO JDK channel implementation may throw a NotYetConnectedException.
+        if ((readyOps & SelectionKey.OP_CONNECT) != 0) {
+            // remove OP_CONNECT as otherwise Selector.select(..) will always return without blocking
+            // See https://github.com/netty/netty/issues/924
+            int ops = k.interestOps();
+            ops &= ~SelectionKey.OP_CONNECT;
+            k.interestOps(ops);
+			//完成连接
+            unsafe.finishConnect();
+        }
+
+        // Process OP_WRITE first as we may be able to write some queued buffers and so free memory.
+        if ((readyOps & SelectionKey.OP_WRITE) != 0) {
+            // Call forceFlush which will also take care of clear the OP_WRITE once there is nothing left to write
+            //刷新buffer，空出来给队列的buffer使用
+            ch.unsafe().forceFlush();
+        }
+
+        // Also check for readOps of 0 to workaround possible JDK bug which may otherwise lead
+        // to a spin loop
+        if ((readyOps & (SelectionKey.OP_READ | SelectionKey.OP_ACCEPT)) != 0 || readyOps == 0) {
+            //调用read方法，处理接收的消息
+            unsafe.read();
+        }
+    } catch (CancelledKeyException ignored) {
+        unsafe.close(unsafe.voidPromise());
+    }
+}
+```
+
+
+
+```java
+private static void processSelectedKey(SelectionKey k, NioTask<SelectableChannel> task) {
+    int state = 0;
+    try {
+        //这里NioTask为接口，未找到其实现类，不知道这里究竟做了什么操作
+        task.channelReady(k.channel(), k);
+        state = 1;
+    } catch (Exception e) {
+        k.cancel();
+        invokeChannelUnregistered(task, k, e);
+        state = 2;
+    } finally {
+        switch (state) {
+        case 0:
+            k.cancel();
+            invokeChannelUnregistered(task, k, null);
+            break;
+        case 1:
+            if (!k.isValid()) { // Cancelled by channelReady()
+                invokeChannelUnregistered(task, k, null);
+            }
+            break;
+        }
+    }
+}
+```
+
+总结processSelectedKeys方法：
+
+1. 遍历SelectionKey
+2. 如果SelectionKey.attachment为AbstractNioChannel或其子类，先调用channel的finnishConnect方法，说明连接已建立，再强制刷新buffer，供队列存储task用，再执行unsafe.read()方法，处理消息。
+3. 如果SelectKey.attachment为NioTask，调用NioTask的channelReady方法。这里没有找到NioTask的具体实现类，无法得知里面做了哪些操作。
 
 再看一下runAllTasks方法
 
