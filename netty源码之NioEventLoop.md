@@ -231,12 +231,10 @@ private void processSelectedKeysPlain(Set<SelectionKey> selectedKeys) {
         i.remove();
 
         if (a instanceof AbstractNioChannel) {
-            //boss线程池处理连接请求
             processSelectedKey(k, (AbstractNioChannel) a);
         } else {
             @SuppressWarnings("unchecked")
             NioTask<SelectableChannel> task = (NioTask<SelectableChannel>) a;
-            //worker线程池处理具体逻辑请求
             processSelectedKey(k, task);
         }
 
@@ -415,4 +413,4 @@ protected static void safeExecute(Runnable task) {
 
 总结一下：
 
-select方法主要是轮询处理NIO中的channel，processSelectedKeys方法主要是处理SelectedKey，SelectedKey分为AbstractNioChannel和NioTask，分别由boss线程和worker线程处理。runAllTasks方法就是worker线程具体处理NioTask的方法了。
+select方法主要是轮询处理NIO中的channel，processSelectedKeys方法主要是处理SelectedKey，SelectedKey分为AbstractNioChannel和NioTask。runAllTasks方法就是worker线程具体处理NioTask的方法了。
