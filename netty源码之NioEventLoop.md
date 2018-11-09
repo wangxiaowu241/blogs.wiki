@@ -124,7 +124,7 @@ private void select(boolean oldWakenUp) throws IOException {
                 // If we don't, the task might be pended until select operation was timed out.
                 // It might be pended until idle timeout if IdleStateHandler existed in pipeline.
                 //如果有任务队列有任务的时候，且乐观锁获得锁时，退出循环
-                if (hasTasks() && wakenUp.compareAndSet(false, true)) {
+                if (hasTasks() && wakenUp.compareAndSet(false, true)) { 
                     selector.selectNow();
                     selectCnt = 1;
                     break;
