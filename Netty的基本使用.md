@@ -2,7 +2,7 @@
 
 netty是一款基于NIO的高性能网络框架，它对JDK中的NIO做了封装和优化，提供了更好的性能的同时，降低了使用的难度。netty支持NIO中的select、poll、epoll（仅Linux）等。关于这三者及BIO、NIO、AIO的介绍请看https://segmentfault.com/a/1190000003063859
 
-同时，netty还支持HTTP、HTTPS、websocket协议，并提供了开箱即用的一些基类。
+同时，netty还支持HTTP、HTTPS、websocket协议，并提供了开箱即用的一些基类。 
 
 ## 官网服务端最佳实践
 
