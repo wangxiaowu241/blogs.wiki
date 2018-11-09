@@ -29,4 +29,4 @@ CREATE TABLE `t_user` (
 | EXPLAIN SELECT * FROM t_user where num is NOT NULL         | 生效         | ![1529040359632](C:\Users\ADMINI~1\AppData\Local\Temp\1529040359632.png) |
 
 事实证明：IS NULL  && IS NOT NULL 索引是生效的。那为什么强烈建议不要使用null作为字段的默认值呢？
-
+  
