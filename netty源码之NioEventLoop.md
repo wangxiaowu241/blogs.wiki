@@ -539,7 +539,7 @@ protected final boolean runAllTasksFrom(Queue<Runnable> taskQueue) {
 }
 ```
 
-safeExecute方法其实就是调用了Runnable的run方法，只不过会忽略跑出的所有异常
+safeExecute方法其实就是调用了Runnable的run方法，只不过会忽略抛出的所有异常
 
 ```java
 protected static void safeExecute(Runnable task) {
