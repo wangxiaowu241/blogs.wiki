@@ -9,7 +9,7 @@
 源码中推荐创建一个ByteBuf实例的方式是使用Unpooled类中的静态方法进行构建，而不是直接通过其子类的构造方法去构建。
 
 例：
-
+ 
 1. Unpooled.buffer(int initialCapacity)方法构造了一个大的字节组，存储在java堆内存中，初始容量为128，可随着需求无限扩大，初始readerIndex和writerIndex均为0。
 
    ```java
