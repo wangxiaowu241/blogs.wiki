@@ -553,5 +553,5 @@ protected static void safeExecute(Runnable task) {
 
 总结一下：
 
-select方法主要是轮询处理NIO中的channel，processSelectedKeys方法主要是处理SelectedKey，SelectedKey分为AbstractNioChannel和NioTask。runAllTasks方法就是worker线程具体处理NioTask的方法了。
+select方法主要是轮询处理NIO中的channel，processSelectedKeys方法主要是处理SelectedKey，SelectedKey分为AbstractNioChannel和NioTask。runAllTasks方法就是worker线程具体处理NioTask的方法了。 
 
