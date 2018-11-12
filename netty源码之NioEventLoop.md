@@ -331,7 +331,147 @@ private static void processSelectedKey(SelectionKey k, NioTask<SelectableChannel
 2. 如果SelectionKey.attachment为AbstractNioChannel或其子类，先调用channel的finnishConnect方法，说明连接已建立，再强制刷新buffer，供队列存储task用，再执行unsafe.read()方法，处理消息。
 3. 如果SelectKey.attachment为NioTask，调用NioTask的channelReady方法。这里没有找到NioTask的具体实现类，无法得知里面做了哪些操作。
 
-再看一下runAllTasks方法
+分析一下processSelectedKey方法中，调用了Unsafe的子类NioMessageUnsafe.read()方法。
+
+```java
+public void read() {
+        assert eventLoop().inEventLoop();
+        final ChannelConfig config = config();
+        final ChannelPipeline pipeline = pipeline();
+        final RecvByteBufAllocator.Handle allocHandle = unsafe().recvBufAllocHandle();
+        allocHandle.reset(config);
+
+        boolean closed = false;
+        Throwable exception = null;
+        //..........
+    	//这个doReadMessages就是通过NioServerSocketChannel和SocketChannel构造了一个NioSocketChannel，并将NioSocketChannel加进readBuf（是一个list集合，泛型为Object）中
+        int localRead = doReadMessages(readBuf);
+
+            int size = readBuf.size();
+            for (int i = 0; i < size; i ++) {
+                readPending = false;
+                //channelPipeline（最后跳转到ServerBootstrapAcceptor.channelRead方法）处理刚刚添加的NioSocketChannel
+                pipeline.fireChannelRead(readBuf.get(i));
+            }
+            readBuf.clear();
+            allocHandle.readComplete();
+    		//调用处理读取完毕的方法
+            pipeline.fireChannelReadComplete();
+
+            if (exception != null) {
+                closed = closeOnReadError(exception);
+				//调用处理异常的方法
+                pipeline.fireExceptionCaught(exception);
+            }
+
+            if (closed) {
+                inputShutdown = true;
+                if (isOpen()) {
+                    close(voidPromise());
+                }
+            }
+        } 
+    }
+}
+```
+
+ServerBootStrap内部类ServerBootstrapAcceptor.channelRead()方法。
+
+```java
+public void channelRead(ChannelHandlerContext ctx, Object msg) {
+    //这里的msg就是前面传入的NioSocketChannel，所以可以直接强转
+    final Channel child = (Channel) msg;
+	//将ServerBootstrap启动时配置的childHandler加入此child的pipeline中
+    child.pipeline().addLast(childHandler);
+
+    setChannelOptions(child, childOptions, logger);
+
+    for (Entry<AttributeKey<?>, Object> e: childAttrs) {
+        child.attr((AttributeKey<Object>) e.getKey()).set(e.getValue());
+    }
+
+    try {
+        //NioEventLoopGroup的register方法
+        childGroup.register(child).addListener(new ChannelFutureListener() {
+            @Override
+            public void operationComplete(ChannelFuture future) throws Exception {
+                if (!future.isSuccess()) {
+                    forceClose(child, future.cause());
+                }
+            }
+        });
+    } catch (Throwable t) {
+        forceClose(child, t);
+    }
+}
+```
+
+NioEventLoopGroup父类MultithreadEventLoopGroup的register方法
+
+```java
+public ChannelFuture register(Channel channel) {
+    return next().register(channel);
+}
+```
+
+register()方法就跳转到NioEventLoop的register()方法了，之前文章已分析，这里不做介绍。
+
+关注点应该在next()方法上。
+
+```java
+public EventExecutor next() {
+    //这个choose的初始化是        chooser = chooserFactory.newChooser(children);
+    //chooserFactory的实例类是DefaultEventExecutorChooserFactory
+    return chooser.next();
+}
+```
+
+```java
+public EventExecutorChooser newChooser(EventExecutor[] executors) {
+    if (isPowerOfTwo(executors.length)) {
+        //如果线程的数量是2的次幂数
+        return new PowerOfTwoEventExecutorChooser(executors);
+    } else {
+        return new GenericEventExecutorChooser(executors);
+    }
+}
+
+private static boolean isPowerOfTwo(int val) {
+    return (val & -val) == val;
+}
+
+private static final class PowerOfTwoEventExecutorChooser implements EventExecutorChooser {
+        private final AtomicInteger idx = new AtomicInteger();
+        private final EventExecutor[] executors;
+
+        PowerOfTwoEventExecutorChooser(EventExecutor[] executors) {
+            this.executors = executors;
+        }
+
+        @Override
+        public EventExecutor next() {
+            return executors[idx.getAndIncrement() & executors.length - 1];
+        }
+    }
+
+    private static final class GenericEventExecutorChooser implements EventExecutorChooser {
+        private final AtomicInteger idx = new AtomicInteger();
+        private final EventExecutor[] executors;
+
+        GenericEventExecutorChooser(EventExecutor[] executors) {
+            this.executors = executors;
+        }
+
+        @Override
+        public EventExecutor next() {
+            return executors[Math.abs(idx.getAndIncrement() % executors.length)];
+        }
+    }
+```
+
+两种类型的选择器在选择reactor线程的时候，都是通过Round-Robin轮询的方式选择reactor线程，唯一不同的是，`PowerOfTowEventExecutorChooser`是通过与运算，而`GenericEventExecutorChooser`是通过取余运算，与运算的效率要高于求余运算。
+
+最后看一下runAllTasks方法
 
 ```java
 protected boolean runAllTasks() {
@@ -414,3 +554,4 @@ protected static void safeExecute(Runnable task) {
 总结一下：
 
 select方法主要是轮询处理NIO中的channel，processSelectedKeys方法主要是处理SelectedKey，SelectedKey分为AbstractNioChannel和NioTask。runAllTasks方法就是worker线程具体处理NioTask的方法了。
+

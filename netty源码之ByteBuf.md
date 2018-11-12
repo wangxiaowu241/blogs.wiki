@@ -174,5 +174,3 @@ ByteBuf提供了两个指针变量去支持顺序读和写操作，分别是read
 ```
 
 clear方法与discardReadBytes区别在于，clear方法时彻底的重置了readerIndex和writeIndex，而discardReadBytes只是回收了一部分已读取的区域，相当于readIndex和writeIndex同时向前移动了discard区域的长度。
-
-## netty在处理客户端请求时ByteBuf的使用 
