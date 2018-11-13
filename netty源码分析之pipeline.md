@@ -1,6 +1,6 @@
 ## 初始化
 
-我们知道，channel在初始化的时候就会将channelId，pipeline，unsafe等初始化。
+我们知道，channel在初始化的时候就会将channelId，pipeline，unsafe等初始化。 
 
 AbstractChannel的构造方法
 
